@@ -1,0 +1,66 @@
+name: Build vodka v0.7.6 with soft RT + aura light + voxel grid (GTX 16)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Apply the patch on vodka v0.7.6
+        shell: bash
+        run: |
+          cp vodka-0.7.6-aura-grid.patch "$RUNNER_TEMP/vodka-0.7.6-aura-grid.patch"
+          git remote add upstream https://github.com/skuza-oss/vodka.git
+          git fetch --no-tags upstream tag v0.7.6
+          test "$(git rev-parse 'v0.7.6^{commit}')" = "0f331e0875b1fec4acfb663a098a4d4bd7bc0fdc"
+          git checkout -q v0.7.6
+          git apply --whitespace=nowarn "$RUNNER_TEMP/vodka-0.7.6-aura-grid.patch"
+          git status --short
+
+      - name: Install the Rust toolchain named by the project
+        shell: powershell
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.98.1
+          rustc --version
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Find dxc.exe (Windows SDK)
+        shell: powershell
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $dxc = Get-ChildItem -LiteralPath $kits -Directory |
+            Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\dxc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
+          "DXC=$dxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "DXC = $dxc"
+
+      - name: Build vodka.exe (release, as the published builds)
+        shell: powershell
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+          VODKA_BUILD_ID: softrt-aura-grid-0.7.6
+        run: cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+
+      - name: Upload vodka.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-softrt-aura-grid-0.7.6
+          path: target/x86_64-pc-windows-msvc/release/vodka.exe
+          retention-days: 14
+          if-no-files-found: error
